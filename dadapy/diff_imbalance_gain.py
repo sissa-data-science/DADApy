@@ -354,6 +354,9 @@ class DiffImbalanceGain(CausalGraph):
         seed=0,
     ):
         """Initialise the DiffImbalanceGain object."""
+        # CausalGraph standardizes only if the flag is the Python True: a NumPy boolean would leave the
+        # variables as they are, while the periods below would still be divided by the standard deviations
+        standardize = bool(standardize)
         super().__init__(
             time_series=time_series,
             time_series_ensemble=time_series_ensemble,

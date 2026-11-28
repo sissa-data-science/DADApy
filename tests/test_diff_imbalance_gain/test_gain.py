@@ -225,6 +225,12 @@ def test_class_periods_and_standardization():
     standardized = DiffImbalanceGain(time_series=series, periods=periods)
     assert standardized.periods == pytest.approx(periods / series.std(axis=0, ddof=1))
 
+    # a NumPy boolean is the same flag: the variables and their periods are rescaled together, or not at all
+    for flag, reference in ((np.bool_(True), standardized), (np.bool_(False), raw)):
+        same = DiffImbalanceGain(time_series=series, periods=periods, standardize=flag)
+        assert np.array_equal(same.time_series, reference.time_series)
+        assert np.array_equal(same.periods, reference.periods)
+
     # the baseline has a single variable: dividing it and its period by a constant changes nothing
     # (the joint space starts from equal weights on rescaled variables, so its training differs)
     reference = raw.return_imbalance_gain(
