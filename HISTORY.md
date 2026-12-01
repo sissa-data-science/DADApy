@@ -1,6 +1,28 @@
 Release History
 ===============
 
+0.4.0 (Dec 2026)
+------------------
+* Merge PR #162 by @lykos98: drop Numpy 1 requirement by @diegodoimo in https://github.com/sissa-data-science/DADApy/pull/174
+* Drop numpy 1 requirement by @lykos98 in https://github.com/sissa-data-science/DADApy/pull/162
+* Expose IdDiscrete, Hamming, BID as top-level dadapy imports by @diegodoimo in https://github.com/sissa-data-science/DADApy/pull/177
+* Linting & cleanup by @diegodoimo in https://github.com/sissa-data-science/DADApy/pull/178
+* Fix docstrigs, seed assignment, and additional bugfix by @diegodoimo in https://github.com/sissa-data-science/DADApy/pull/179
+* Fix issue #145: set max OPENBLAS_NUM_THREADS to 128 by @diegodoimo in https://github.com/sissa-data-science/DADApy/pull/180
+* `MetricComparisons` into `InformationImbalance` + `NeighborhoodOverlap`; move k*+ID functions into `KStar` class by @diegodoimo in https://github.com/sissa-data-science/DADApy/pull/181
+* Python14 by @diegodoimo in https://github.com/sissa-data-science/DADApy/pull/175
+* Fix bug in cython ADP leaving points unassigned (#165) by @diegodoimo in https://github.com/sissa-data-science/DADApy/pull/176
+* DiffImbalance and CausalGraph fixes and improvements by @vdeltatto in https://github.com/sissa-data-science/DADApy/pull/184
+* Update literature references for implemented algorithms in README by @SpatLyu in https://github.com/sissa-data-science/DADApy/pull/183
+* update os and python versions in .readthedocs.yaml by @vdeltatto in https://github.com/sissa-data-science/DADApy/pull/185
+
+## New Contributors
+* @lykos98 made their first contribution in https://github.com/sissa-data-science/DADApy/pull/162
+* @SpatLyu made their first contribution in https://github.com/sissa-data-science/DADApy/pull/183
+
+**Full Changelog**: https://github.com/sissa-data-science/DADApy/compare/v0.3.4...v0.4.0
+
+
 0.3.4 (May 2026)
 ------------------
 * Weight sharing and distances in space B by @vdeltatto in https://github.com/sissa-data-science/DADApy/pull/160
