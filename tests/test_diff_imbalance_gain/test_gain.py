@@ -158,7 +158,7 @@ def test_class_against_function():
         effect_variables=[4],
         time_lags=time_lags,
         num_samples=num_samples,
-        embedding_dim=E,
+        embedding_dim_present=E,
         embedding_time=tau_e,
         cause_params_groups=[E, E],
         discard_close_ind=24,
@@ -198,7 +198,7 @@ def test_class_against_function():
         time_lags=[3],
         time_lag_max=8,
         num_samples=num_samples,
-        embedding_dim=E,
+        embedding_dim_present=E,
         embedding_time=tau_e,
         cause_params_groups=[E, E],
         discard_close_ind=24,
@@ -207,6 +207,134 @@ def test_class_against_function():
     assert subset[0]["optimized_imbalance"] == pytest.approx(
         results[0]["optimized_imbalance"], abs=1e-10
     )
+
+
+@pytest.mark.parametrize("E_present, E_future", [(2, 3), (3, 1)])
+def test_class_embedding_dim_future(E_present, E_future):
+    """The future space can have its own embedding dimension, which by default is the one of the present."""
+    from dadapy.diff_imbalance_gain import DiffImbalanceGain, return_diff_imbalance_gain
+
+    traj = np.load(filename)
+    periods = [0, 0, 50.0, 0, 30.0, 0]
+    tau, num_samples, tau_e = 7, 80, 2
+    options = dict(k=5, num_epochs=5, batches_per_epoch=2, learning_rate=0.02)
+    arguments = dict(
+        cause_variables=[0, 2],
+        effect_variables=[4, 5],
+        time_lags=[tau],
+        num_samples=num_samples,
+        embedding_dim_present=E_present,
+        embedding_time=tau_e,
+        effect_params_groups=[E_present, E_present],
+        **options,
+    )
+    dig = DiffImbalanceGain(
+        time_series=traj, periods=periods, standardize=False, seed=2
+    )
+    result = dig.return_imbalance_gain(embedding_dim_future=E_future, **arguments)[0]
+
+    # the first time leaves room for the larger of the two embedding windows
+    t_first, t_last = (max(E_present, E_future) - 1) * tau_e, len(traj) - tau - 1
+    t0s = t_first + (t_last - t_first) // (num_samples - 1) * np.arange(num_samples)
+
+    def embed(variables, times, E):
+        return np.column_stack(
+            [traj[times - i * tau_e, v] for v in variables for i in range(E)]
+        )
+
+    spaces = (
+        embed([0, 2], t0s, E_present),
+        embed([4, 5], t0s, E_present),
+        embed([4, 5], t0s + tau, E_future),
+    )
+    periodic = dict(
+        effect_params_groups=[E_present, E_present],
+        period_cause=np.repeat([0, 50.0], E_present),
+        period_effect=[30.0, 0],
+        seed=2,
+        **options,
+    )
+    expected = return_diff_imbalance_gain(
+        *spaces, period_effect_future=np.repeat([30.0, 0], E_future), **periodic
+    )
+    for key in ("baseline_imbalance", "optimized_imbalance", "optimized_weights"):
+        assert result[key] == pytest.approx(expected[key], abs=1e-10)
+    # the periods of Y(tau) cannot be taken from those of Y(0), which differ among its columns
+    with pytest.raises(ValueError):
+        return_diff_imbalance_gain(*spaces, **periodic)
+    # with wrong periods in Y(tau) the result is different
+    different = return_diff_imbalance_gain(
+        *spaces, period_effect_future=np.repeat([0, 30.0], E_future), **periodic
+    )
+    assert abs(different["baseline_imbalance"] - expected["baseline_imbalance"]) > 1e-3
+
+    # by default the embedding dimension of the future is the one of the present
+    default = dig.return_imbalance_gain(**arguments)[0]
+    explicit = dig.return_imbalance_gain(embedding_dim_future=E_present, **arguments)[0]
+    for key in ("baseline_imbalance", "optimized_imbalance", "optimized_weights"):
+        assert default[key] == pytest.approx(explicit[key], abs=1e-10)
+    assert abs(default["baseline_imbalance"] - result["baseline_imbalance"]) > 1e-3
+
+
+def test_periods_of_future():
+    """The periods of Y(tau) are those of Y(0) by default, or those given in period_effect_future."""
+    from dadapy import DiffImbalance
+    from dadapy.diff_imbalance_gain import return_diff_imbalance_gain
+
+    X0, Y0, _, Ytau = _spaces(num_samples=100)
+    options = dict(k=5, num_epochs=2)
+
+    def baseline(data_B, periods_A, periods_B):
+        dii = DiffImbalance(
+            data_A=Y0,
+            data_B=data_B,
+            periods_A=periods_A,
+            periods_B=periods_B,
+            k=5,
+            num_epochs=0,
+        )
+        dii.train()
+        return float(dii.return_final_dii())
+
+    cases = [
+        # (columns of Y(tau), period_effect, period_effect_future, periods of Y(0), periods of Y(tau))
+        (2, 3.0, None, [3.0, 3.0, 3.0], [3.0, 3.0]),  # the common period of Y(0)
+        (2, 3.0, 0, [3.0, 3.0, 3.0], [0, 0]),  # replaced by the given ones
+        (2, None, 3.0, [0, 0, 0], [3.0, 3.0]),  # only Y(tau) is periodic
+        (3, [3.0, 0, 0], None, [3.0, 0, 0], [3.0, 0, 0]),  # column by column
+        (3, [3.0, 0, 0], [0, 0, 3.0], [3.0, 0, 0], [0, 0, 3.0]),
+    ]
+    baselines = []
+    for n_future, period_effect, period_future, periods_A, periods_B in cases:
+        result = return_diff_imbalance_gain(
+            X0,
+            Y0,
+            Ytau[:, :n_future],
+            period_effect=period_effect,
+            period_effect_future=period_future,
+            **options,
+        )
+        baselines.append(result["baseline_imbalance"])
+        assert baselines[-1] == pytest.approx(
+            baseline(Ytau[:, :n_future], periods_A, periods_B), abs=1e-10
+        )
+    # the five cases are different calculations
+    assert (
+        np.min(np.abs(np.subtract.outer(baselines, baselines))[np.triu_indices(5, 1)])
+        > 1e-3
+    )
+
+    for wrong in (-3.0, [3.0, 0, 0]):
+        with pytest.raises(ValueError, match="period_effect_future"):
+            return_diff_imbalance_gain(
+                X0, Y0, Ytau[:, :2], period_effect_future=wrong, **options
+            )
+    with pytest.raises(ValueError, match="period_effect_future"):
+        return_diff_imbalance_gain(
+            X0, Y0, Ytau[:, :2], period_effect=[3.0, 0, 0], **options
+        )
+    with pytest.raises(ValueError, match="at least one column"):
+        return_diff_imbalance_gain(X0, Y0, Ytau[:, :0], **options)
 
 
 def test_class_periods_and_standardization():
@@ -262,7 +390,7 @@ def test_class_ensemble():
     options = dict(k=5, num_epochs=5)
     dig = DiffImbalanceGain(time_series_ensemble=ensemble, standardize=False, seed=3)
     result = dig.return_imbalance_gain(
-        [0, 1], [3], time_lags=[4], embedding_dim=2, embedding_time=3, **options
+        [0, 1], [3], time_lags=[4], embedding_dim_present=2, embedding_time=3, **options
     )[0]
 
     # t = 0 is the time index 3 of each trajectory; columns: variable by variable, then t and t - 3
@@ -314,7 +442,9 @@ def test_wrong_inputs():
         dict(effect_variables=[0, 3]),  # shares a variable with the cause
         dict(time_lags=[0]),
         dict(time_lags=[5], time_lag_max=4),
-        dict(embedding_dim=0),
+        dict(embedding_dim_present=0),
+        dict(embedding_dim_present=0, embedding_dim_future=1),
+        dict(embedding_dim_future=0),
     ]
     for arguments in wrong_arguments:
         with pytest.raises(ValueError):

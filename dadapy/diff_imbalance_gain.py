@@ -54,6 +54,7 @@ def return_diff_imbalance_gain(
     period_effect=None,
     period_cause_groups=None,
     period_effect_groups=None,
+    period_effect_future=None,
     batches_per_epoch=1,
     track_full_loss=False,
     seed=0,
@@ -95,7 +96,9 @@ def return_diff_imbalance_gain(
     Args:
         cause_present (np.ndarray(float)): array of shape (n_points, n_cause_columns) or (n_points,), space X(0).
         effect_present (np.ndarray(float)): array of shape (n_points, n_effect_columns) or (n_points,), space Y(0).
-        effect_future (np.ndarray(float)): array with the shape of effect_present, space Y(tau).
+        effect_future (np.ndarray(float)): array of shape (n_points, n_future_columns) or (n_points,), space
+            Y(tau). It contains the variables of effect_present at a later time, possibly with a different number
+            of columns (for example with a different embedding dimension).
         k (int): distance rank of neighbors used to set the smoothing parameter lambda; with minibatches it
             refers to the points of one mini-batch. Default is 1.
         discard_close_ind (int): the pairs of points (i, j) with |i - j| <= discard_close_ind are discarded, both
@@ -111,11 +114,17 @@ def return_diff_imbalance_gain(
         period_cause (float, np.ndarray(float)): periods of the columns of X(0), with 0 or None for the nonperiodic
             ones. A scalar is applied to all the columns; an array can contain one period per column, or one period
             per group (of cause_params_groups, or of period_cause_groups if given). Default is None (nonperiodic).
-        period_effect (float, np.ndarray(float)): same as period_cause, for the columns of Y(0) and Y(tau).
+        period_effect (float, np.ndarray(float)): same as period_cause, for the columns of Y(0); also used for
+            Y(tau), see period_effect_future.
         period_cause_groups (list(int)): number of consecutive columns of X(0) sharing each entry of period_cause,
             when the periods do not follow the weight groups (for example a single weight for a space that mixes
             periodic and nonperiodic variables). Default is None, for which cause_params_groups is used.
         period_effect_groups (list(int)): same as period_cause_groups, for period_effect.
+        period_effect_future (float, np.ndarray(float)): periods of the columns of Y(tau), as a scalar or as an
+            array with one period per column. Default is None, for which the periods of Y(0) are used: column by
+            column if Y(tau) has as many columns as Y(0), their common value if all the columns of Y(0) have the
+            same period. It should be provided whenever the columns of Y(tau) are not those of Y(0) in the same
+            order, also when the two numbers of columns coincide.
         batches_per_epoch (int): number of minibatches; see the DiffImbalance class. Default is 1.
         track_full_loss (bool): whether to compute the training DII on the full data set at each training epoch, if
             minibatches are used. Default is False.
@@ -151,13 +160,14 @@ def return_diff_imbalance_gain(
     effect_present = _as_2d(effect_present)
     effect_future = _as_2d(effect_future)
     n_cause, n_effect = cause_present.shape[1], effect_present.shape[1]
+    n_future = effect_future.shape[1]
     if not len(cause_present) == len(effect_present) == len(effect_future):
         raise ValueError(
             "cause_present, effect_present and effect_future must have the same number of points."
         )
-    if effect_future.shape[1] != n_effect:
+    if n_effect == 0 or n_future == 0:
         raise ValueError(
-            "effect_present and effect_future must have the same number of columns."
+            "effect_present and effect_future must have at least one column."
         )
 
     cause_groups = _check_groups(cause_params_groups, n_cause, "cause_params_groups")
@@ -180,9 +190,24 @@ def return_diff_imbalance_gain(
         ),
         "period_effect",
     )
-    periodic = period_cause.any() or period_effect.any()
+    # Y(tau) contains the variables of Y(0): by default it has their periods
+    if period_effect_future is not None:
+        period_future = _expand_periods(
+            period_effect_future, [n_future], "period_effect_future"
+        )
+    elif n_future == n_effect:
+        period_future = period_effect
+    elif np.all(period_effect == period_effect[0]):
+        period_future = np.full(n_future, period_effect[0])
+    else:
+        raise ValueError(
+            f"effect_future has {n_future} columns and effect_present has {n_effect}, with different periods: "
+            + "provide the periods of the columns of effect_future in period_effect_future."
+        )
+    periodic = period_cause.any() or period_effect.any() or period_future.any()
     period_joint = np.concatenate((period_cause, period_effect)) if periodic else None
     period_effect = period_effect if periodic else None
+    period_future = period_future if periodic else None
 
     joint_init = None
     effect_init = None
@@ -219,7 +244,7 @@ def return_diff_imbalance_gain(
         data_A=effect_present,
         data_B=effect_future,
         periods_A=period_effect,
-        periods_B=period_effect,
+        periods_B=period_future,
         params_groups=effect_groups,
         params_init=effect_init,
         num_epochs=num_epochs if train_baseline else 0,
@@ -231,7 +256,7 @@ def return_diff_imbalance_gain(
         data_A=np.concatenate((cause_present, effect_present), axis=1),
         data_B=effect_future,
         periods_A=period_joint,
-        periods_B=period_effect,
+        periods_B=period_future,
         params_groups=joint_groups,
         params_init=joint_init,
         num_epochs=num_epochs,
@@ -384,7 +409,8 @@ class DiffImbalanceGain(CausalGraph):
         effect_variables,
         time_lags,
         num_samples=None,
-        embedding_dim=1,
+        embedding_dim_present=1,
+        embedding_dim_future=None,
         embedding_time=1,
         cause_params_groups=None,
         effect_params_groups=None,
@@ -408,8 +434,9 @@ class DiffImbalanceGain(CausalGraph):
 
         The spaces X(0), Y(0) and Y(tau) are built from the same samples for all the time lags. With time-delay
         embeddings, each variable is replaced by its values at times t, t - embedding_time, ...,
-        t - (embedding_dim-1) * embedding_time, in adjacent columns; time lags shorter than this window make Y(0)
-        and Y(tau) overlap, and should be avoided. The periods of the columns are taken from the attribute
+        t - (E-1) * embedding_time, in adjacent columns, where E is embedding_dim_present in X(0) and Y(0), and
+        embedding_dim_future in Y(tau); time lags not longer than (embedding_dim_future-1) * embedding_time make
+        Y(0) and Y(tau) overlap, and should be avoided. The periods of the columns are taken from the attribute
         'periods'. See the function 'return_diff_imbalance_gain' for the definition of the gain.
 
         Args:
@@ -421,12 +448,16 @@ class DiffImbalanceGain(CausalGraph):
                 interpreted as independent initial conditions of the same dynamical process. Default is None, for
                 which all the available times are used (with a warning). Ignored if the data are provided through
                 'time_series_ensemble'.
-            embedding_dim (int): dimension of the time-delay embedding vectors of each variable, in X(0), Y(0) and
-                Y(tau). Default is 1, which means the time-delay embeddings are not employed.
+            embedding_dim_present (int): dimension of the time-delay embedding vectors of each variable in the
+                present spaces X(0) and Y(0). Default is 1, which means the time-delay embeddings are not employed.
+            embedding_dim_future (int): dimension of the time-delay embedding vectors of each variable in the
+                future space Y(tau). Default is None, for which it is set to embedding_dim_present. The baseline
+                depends on it, so Imbalance Gains computed with different values are not directly comparable; the
+                selected samples depend on the larger of the two embedding dimensions.
             embedding_time (int): lag between consecutive samples in the time-delay embedding vectors. Default is 1.
             cause_params_groups (list(int)): number of consecutive columns of X(0) sharing each weight, where the
                 columns are ordered by variable and then by time-delay component; for example
-                [embedding_dim] * len(cause_variables) optimizes one weight per variable. Default is None, for
+                [embedding_dim_present] * len(cause_variables) optimizes one weight per variable. Default is None, for
                 which all the columns of X(0) share a single weight.
             effect_params_groups (list(int)): same as cause_params_groups, for Y(0).
             time_lag_max (int): largest time lag for which the samples are selected. Default is None, for which
@@ -478,25 +509,37 @@ class DiffImbalanceGain(CausalGraph):
             raise ValueError(
                 "time_lags must contain positive integers, not larger than time_lag_max."
             )
-        if embedding_dim < 1 or embedding_time < 1:
-            raise ValueError("embedding_dim and embedding_time must be positive.")
+        if embedding_dim_future is None:
+            embedding_dim_future = embedding_dim_present
+        if embedding_dim_present < 1 or embedding_dim_future < 1 or embedding_time < 1:
+            raise ValueError(
+                "embedding_dim_present, embedding_dim_future and embedding_time must be positive."
+            )
 
         t0s, discard_close_samples = self._select_times(
             num_samples,
             [time_lag_max],
-            embedding_dim,
-            embedding_dim,
+            embedding_dim_present,
+            embedding_dim_future,
             embedding_time,
             discard_close_ind,
         )
-        shifts = -embedding_time * np.arange(embedding_dim)
-        cause_present = self._extract_samples(t0s, shifts, cause_variables)
-        effect_present = self._extract_samples(t0s, shifts, effect_variables)
+        shifts_present = -embedding_time * np.arange(embedding_dim_present)
+        shifts_future = -embedding_time * np.arange(embedding_dim_future)
+        cause_present = self._extract_samples(t0s, shifts_present, cause_variables)
+        effect_present = self._extract_samples(t0s, shifts_present, effect_variables)
         # columns ordered by variable, then time shift
-        period_cause, period_effect = None, None
+        period_cause, period_effect, period_effect_future = None, None, None
         if self.periods is not None:
-            period_cause = np.repeat(self.periods[cause_variables], embedding_dim)
-            period_effect = np.repeat(self.periods[effect_variables], embedding_dim)
+            period_cause = np.repeat(
+                self.periods[cause_variables], embedding_dim_present
+            )
+            period_effect = np.repeat(
+                self.periods[effect_variables], embedding_dim_present
+            )
+            period_effect_future = np.repeat(
+                self.periods[effect_variables], embedding_dim_future
+            )
 
         imbalance_gains = []
         for tau in time_lags:
@@ -505,7 +548,7 @@ class DiffImbalanceGain(CausalGraph):
                     cause_present=cause_present,
                     effect_present=effect_present,
                     effect_future=self._extract_samples(
-                        t0s, tau + shifts, effect_variables
+                        t0s, tau + shifts_future, effect_variables
                     ),
                     k=k,
                     discard_close_ind=discard_close_samples,
@@ -515,6 +558,7 @@ class DiffImbalanceGain(CausalGraph):
                     effect_params_groups=effect_params_groups,
                     period_cause=period_cause,
                     period_effect=period_effect,
+                    period_effect_future=period_effect_future,
                     batches_per_epoch=batches_per_epoch,
                     track_full_loss=track_full_loss,
                     seed=self.seed,
